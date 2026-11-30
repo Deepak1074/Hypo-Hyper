@@ -1,0 +1,28 @@
+{
+  "name": "patient-thermal-monitor",
+  "version": "1.0.0",
+  "description": "Locally hosted IoT Patient Thermal Monitoring & Actuation Web Application for Hypothermia and Hyperthermia care (37.0°C target).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "iot",
+    "medical",
+    "thermal-monitoring",
+    "esp32",
+    "stm32",
+    "pid-control",
+    "websocket",
+    "serialport"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.21.1",
+    "ws": "^8.18.0",
+    "serialport": "^12.0.0",
+    "@serialport/parser-readline": "^12.0.0",
+    "sql.js": "^1.12.0"
+  }
+}

@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ThermoCare ICU — Patient Thermal Monitoring &amp; Actuation</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Flashing Critical Alert Banner -->
+  <div id="alert-banner" class="alert-banner hidden" role="alert" aria-live="assertive">
+    <div class="alert-banner-content">
+      <div class="alert-banner-left">
+        <span class="alert-pulse-dot"></span>
+        <div>
+          <strong id="banner-title">CRITICAL THERMAL ALERT</strong>
+          <span id="banner-detail" class="banner-detail"></span>
+        </div>
+      </div>
+      <div class="alert-banner-actions">
+        <button id="banner-ack-btn" class="btn btn-ack">Acknowledge / Mute Alarm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Clinical Navigation / Status Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />
+        </svg>
+      </div>
+      <div>
+        <h1>ThermoCare <span class="brand-tag">ICU MONITOR</span></h1>
+        <p class="brand-sub">Target Chamber Setpoint: <strong id="header-target-temp">37.0 °C</strong> (Safe Band: <span id="header-safe-band">36.5–37.5 °C</span>)</p>
+      </div>
+    </div>
+
+    <div class="topbar-status">
+      <div class="hw-pill" id="hw-status-pill">
+        <span class="status-dot disconnected" id="hw-dot"></span>
+        <div class="hw-meta">
+          <div class="hw-line">
+            <strong id="hw-conn-text">DISCONNECTED</strong>
+            <span class="sep">&bull;</span>
+            <span id="hw-board-type">NONE</span>
+          </div>
+          <div class="hw-sub">
+            <span id="hw-endpoint">Waiting for source</span>
+            <span class="sep">&bull;</span>
+            <span id="hw-last-packet">No packets yet</span>
+          </div>
+        </div>
+      </div>
+
+      <button id="audio-toggle-btn" class="btn btn-ghost" title="Toggle audible alarm tones">
+        <span id="audio-icon">&#128266;</span> <span id="audio-label">Audio Armed</span>
+      </button>
+
+      <button id="theme-toggle-btn" class="btn btn-ghost" title="Switch Dark / Light clinical theme">
+        <span id="theme-icon">&#9788;</span> <span id="theme-label">Light Theme</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="dashboard">
+    <!-- Top Vitals Strip -->
+    <section class="vitals-grid">
+      <!-- Primary Chamber Temperature -->
+      <article class="card vital-card primary-vital" id="temp-card">
+        <div class="card-head">
+          <span class="card-label">CHAMBER / AMBIENT TEMP</span>
+          <span class="badge badge-normal" id="thermal-state-badge">NORMOTHERMIC</span>
+        </div>
+        <div class="vital-readout-row">
+          <div class="vital-big" id="chamber-temp-val">--.--</div>
+          <div class="vital-unit-col">
+            <span class="vital-unit">&deg;C</span>
+            <span class="vital-delta" id="temp-delta">&Delta; +0.00 &deg;C</span>
+          </div>
+        </div>
+        <!-- Linear Thermal Range Gauge -->
+        <div class="thermal-gauge">
+          <div class="gauge-track">
+            <div class="gauge-zone-cold"></div>
+            <div class="gauge-zone-safe" id="gauge-safe-zone"></div>
+            <div class="gauge-zone-hot"></div>
+            <div class="gauge-target-line" id="gauge-target-line" title="Target 37.0°C"></div>
+            <div class="gauge-needle" id="gauge-needle"></div>
+          </div>
+          <div class="gauge-labels">
+            <span id="gauge-min-label">35.0&deg;C</span>
+            <span id="gauge-low-label">36.5&deg;C</span>
+            <span id="gauge-target-label">37.0&deg;C</span>
+            <span id="gauge-high-label">37.5&deg;C</span>
+            <span id="gauge-max-label">39.0&deg;C</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- Secondary Vitals (Body Temp & Humidity) -->
+      <article class="card vital-card">
+        <div class="card-head">
+          <span class="card-label">PATIENT BODY &amp; CHAMBER HUMIDITY</span>
+          <span class="badge badge-muted" id="packet-counter-badge">0 PKTS</span>
+        </div>
+        <div class="sub-vitals">
+          <div class="sub-vital-box">
+            <span class="sub-label">Body / Core Est.</span>
+            <div class="sub-value"><span id="body-temp-val">--.--</span> <small>&deg;C</small></div>
+          </div>
+          <div class="sub-vital-box">
+            <span class="sub-label">Relative Humidity</span>
+            <div class="sub-value"><span id="humidity-val">--.-</span> <small>%</small></div>
+          </div>
+        </div>
+        <div class="ws-link-status">
+          <span>Dashboard Link: <strong id="ws-link-text" class="text-ok">Connecting...</strong></span>
+          <span>Sample Rate: <strong id="sample-rate-text">1.0 Hz</strong></span>
+        </div>
+      </article>
+
+      <!-- Actuator Status Readout -->
+      <article class="card vital-card">
+        <div class="card-head">
+          <span class="card-label">DC MOTOR ACTUATOR TELEMETRY</span>
+          <span class="badge badge-auto" id="actuator-mode-badge">AUTO PID</span>
+        </div>
+        <div class="actuator-summary">
+          <div class="pwm-readout">
+            <span class="pwm-number" id="actuator-pwm-val">0</span><span class="pwm-pct">%</span>
+            <span class="pwm-sub">PWM DUTY</span>
+          </div>
+          <div class="actuator-dir-block">
+            <span class="dir-pill idle" id="actuator-dir-pill">IDLE / STANDBY</span>
+            <div class="pwm-bar-wrap">
+              <div class="pwm-bar-fill" id="actuator-pwm-bar" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+        <div class="pid-debug-row" id="pid-debug-row">
+          <span>Err: <strong id="pid-err">0.00</strong></span>
+          <span>P: <strong id="pid-p">0.0</strong></span>
+          <span>I: <strong id="pid-i">0.0</strong></span>
+          <span>D: <strong id="pid-d">0.0</strong></span>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main Chart + Control Columns -->
+    <section class="main-grid">
+      <!-- Live Time-Series Chart -->
+      <article class="card chart-card">
+        <div class="card-head wrap-head">
+          <div>
+            <h2 class="card-title">Live Thermal Trend</h2>
+            <p class="card-subtitle">Real-time chamber &amp; patient temperature with safe target corridor</p>
+          </div>
+          <div class="chart-toolbar">
+            <div class="segmented" id="chart-window-group" role="group" aria-label="Chart time window">
+              <button class="seg-btn" data-minutes="10">10m</button>
+              <button class="seg-btn active" data-minutes="15">15m</button>
+              <button class="seg-btn" data-minutes="20">20m</button>
+              <button class="seg-btn" data-minutes="30">30m</button>
+            </div>
+            <a class="btn btn-sm btn-outline" href="/api/export/telemetry.csv?minutes=60" download>Export CSV</a>
+          </div>
+        </div>
+
+        <div class="chart-legend">
+          <span class="legend-item"><i class="dot chamber"></i> Chamber Temp (&deg;C)</span>
+          <span class="legend-item"><i class="dot body"></i> Body Temp (&deg;C)</span>
+          <span class="legend-item"><i class="swatch safe"></i> Safe Zone</span>
+          <span class="legend-item"><i class="line target"></i> Target 37.0&deg;C</span>
+        </div>
+
+        <div class="chart-container" id="chart-container">
+          <canvas id="telemetry-chart"></canvas>
+          <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+        </div>
+      </article>
+
+      <!-- Right Sidebar Controls -->
+      <aside class="controls-column">
+        <!-- Dual-Mode Motor Control -->
+        <article class="card control-card">
+          <div class="card-head">
+            <h2 class="card-title">Actuator Control</h2>
+            <span class="badge badge-muted" id="estop-indicator">NORMAL</span>
+          </div>
+
+          <!-- Prominent AUTO vs MANUAL OVERRIDE Toggle -->
+          <div class="mode-switch-group" role="group" aria-label="Actuator Mode">
+            <button id="mode-auto-btn" class="mode-btn active">AUTO (PID)</button>
+            <button id="mode-manual-btn" class="mode-btn">MANUAL OVERRIDE</button>
+          </div>
+
+          <div id="manual-controls" class="manual-controls disabled">
+            <div class="field-row">
+              <label class="field-label">Airflow / Actuator Mode</label>
+              <div class="segmented full">
+                <button class="seg-btn dir-btn active" data-dir="COOLING">COOLING FAN</button>
+                <button class="seg-btn dir-btn" data-dir="HEATING">HEATING AIR</button>
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="slider-header">
+                <label for="pwm-slider" class="field-label">DC Motor PWM Speed</label>
+                <strong id="pwm-slider-readout">0%</strong>
+              </div>
+              <input id="pwm-slider" type="range" min="0" max="100" value="0" class="range-slider" />
+            </div>
+
+            <div class="preset-grid">
+              <button class="btn btn-preset" data-pwm="0">Off</button>
+              <button class="btn btn-preset" data-pwm="25">25%</button>
+              <button class="btn btn-preset" data-pwm="50">50%</button>
+              <button class="btn btn-preset" data-pwm="75">75%</button>
+              <button class="btn btn-preset" data-pwm="100">100%</button>
+            </div>
+          </div>
+
+          <button id="estop-btn" class="btn btn-estop">
+            EMERGENCY STOP (PWM 0%)
+          </button>
+          <button id="estop-reset-btn" class="btn btn-outline full hidden">
+            Clear E-Stop &amp; Resume Auto
+          </button>
+        </article>
+
+        <!-- Threshold Configuration -->
+        <article class="card control-card">
+          <div class="card-head">
+            <h2 class="card-title">Alert Thresholds</h2>
+            <button id="reset-thresholds-btn" class="btn btn-xs btn-ghost">Reset 36.5 / 37.5</button>
+          </div>
+          <div class="threshold-inputs">
+            <div class="input-group">
+              <label for="input-lower">Hypothermia (&lt; &deg;C)</label>
+              <input id="input-lower" type="number" step="0.1" min="25" max="42" value="36.5" />
+            </div>
+            <div class="input-group">
+              <label for="input-target">Target (&deg;C)</label>
+              <input id="input-target" type="number" step="0.1" min="25" max="42" value="37.0" />
+            </div>
+            <div class="input-group">
+              <label for="input-upper">Hyperthermia (&gt; &deg;C)</label>
+              <input id="input-upper" type="number" step="0.1" min="25" max="45" value="37.5" />
+            </div>
+          </div>
+          <button id="save-thresholds-btn" class="btn btn-primary full">Save Thresholds</button>
+          <p id="threshold-msg" class="form-hint"></p>
+        </article>
+
+        <!-- Hardware & Simulator Panel -->
+        <article class="card control-card">
+          <div class="card-head">
+            <h2 class="card-title">Hardware &amp; Simulator</h2>
+            <label class="switch" title="Toggle Built-in Hardware Simulator">
+              <input type="checkbox" id="sim-toggle" checked />
+              <span class="slider-round"></span>
+            </label>
+          </div>
+
+          <div class="sim-box">
+            <div class="sim-header">
+              <span>Demo Simulator Mode: <strong id="sim-state-text">ACTIVE</strong></span>
+            </div>
+            <div class="sim-scenarios">
+              <button class="btn btn-sm btn-outline scenario-btn active" data-scenario="NORMAL">Normal (37.0&deg;C)</button>
+              <button class="btn btn-sm btn-hypo scenario-btn" data-scenario="HYPOTHERMIA_DRIFT">Drift &lt; 36.5&deg;C</button>
+              <button class="btn btn-sm btn-hyper scenario-btn" data-scenario="HYPERTHERMIA_SPIKE">Spike &gt; 37.5&deg;C</button>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="serial-box">
+            <div class="serial-head">
+              <span class="field-label">STM32 Blue Pill (USB Serial 115200)</span>
+              <button id="refresh-ports-btn" class="btn btn-xs btn-ghost">Refresh Ports</button>
+            </div>
+            <div class="serial-row">
+              <select id="serial-port-select" class="select-input">
+                <option value="">No COM ports detected</option>
+              </select>
+              <button id="serial-connect-btn" class="btn btn-sm btn-primary">Connect</button>
+            </div>
+            <p class="form-hint" id="serial-hint">ESP32/ESP8266 Wi-Fi WS: <code id="esp-ws-url">ws://localhost:3000/ws?role=hardware</code></p>
+          </div>
+        </article>
+      </aside>
+    </section>
+
+    <!-- Alert History Log Table -->
+    <section class="card table-card">
+      <div class="card-head wrap-head">
+        <div>
+          <h2 class="card-title">Alert History Log</h2>
+          <p class="card-subtitle">Persistent SQLite log of hypothermia &amp; hyperthermia excursions</p>
+        </div>
+        <div class="chart-toolbar">
+          <button id="ack-all-btn" class="btn btn-sm btn-ack">Acknowledge Active</button>
+          <a class="btn btn-sm btn-outline" href="/api/export/alerts.csv" download>Export Alerts CSV</a>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="alert-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Condition</th>
+              <th>Start Time</th>
+              <th>Resolved Time</th>
+              <th>Min / Peak (&deg;C)</th>
+              <th>Threshold</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="alert-table-body">
+            <tr>
+              <td colspan="8" class="empty-cell">No thermal alerts recorded yet.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Critical Alert Pop-Up Modal -->
+  <div id="alert-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card" id="modal-card">
+      <div class="modal-header">
+        <span class="modal-badge" id="modal-badge">CRITICAL ALERT</span>
+        <button id="modal-close-btn" class="modal-close" aria-label="Close modal">&times;</button>
+      </div>
+      <h2 id="modal-title">Thermal Excursion Detected</h2>
+      <p id="modal-message" class="modal-desc"></p>
+      <div class="modal-metrics">
+        <div class="modal-metric">
+          <span>Current Temp</span>
+          <strong id="modal-temp">--.-- &deg;C</strong>
+        </div>
+        <div class="modal-metric">
+          <span>Threshold</span>
+          <strong id="modal-threshold">--.- &deg;C</strong>
+        </div>
+        <div class="modal-metric">
+          <span>Auto Actuator</span>
+          <strong id="modal-actuator">--</strong>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="modal-ack-btn" class="btn btn-ack btn-lg">Acknowledge &amp; Mute Alarm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notice -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/chart.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
