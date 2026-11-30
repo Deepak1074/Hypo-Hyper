@@ -21,14 +21,27 @@ class ThermalSimulator extends EventEmitter {
     this.actuatorMode = 'AUTO';
 
     this.timer = null;
+    this.lastTickMs = 0;
   }
 
-  start() {
-    if (this.timer) return;
+  start({ backgroundTimer = true } = {}) {
     this.enabled = true;
-    this.timer = setInterval(() => this.tick(), 1000);
+    if (backgroundTimer && !this.timer) {
+      this.timer = setInterval(() => this.tick(), 1000);
+    }
     // Emit an immediate sample on start so UI populates without delay
+    this.lastTickMs = Date.now();
     this.emitSample();
+  }
+
+  tickIfDue(minIntervalMs = 900) {
+    if (!this.enabled) return false;
+    const now = Date.now();
+    if (now - this.lastTickMs >= minIntervalMs) {
+      this.tick();
+      return true;
+    }
+    return false;
   }
 
   stop() {
@@ -56,6 +69,7 @@ class ThermalSimulator extends EventEmitter {
   tick() {
     if (!this.enabled) return;
 
+    this.lastTickMs = Date.now();
     this.scenarioTicks += 1;
 
     // External environmental thermal disturbance (°C/sec)

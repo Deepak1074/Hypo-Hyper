@@ -497,19 +497,106 @@
     }
   }
 
-  // --- WebSocket Connection ---
+  // --- WebSocket Connection + Automatic Serverless HTTP Polling Fallback ---
+  let pollTimer = null;
+  let wsFailures = 0;
+  let lastAlertKey = null;
+
+  function applySnapshot(msg, includeSamples = false) {
+    state.settings = msg.settings;
+    state.actuator = msg.actuator;
+    state.hardwareStatus = msg.hardwareStatus;
+    state.serialStatus = msg.serialStatus;
+    state.simulatorStatus = msg.simulatorStatus;
+
+    const prevAlertId = state.activeAlert ? state.activeAlert.id : null;
+    state.activeAlert = msg.activeAlert;
+    const nextAlertKey = msg.activeAlert ? `${msg.activeAlert.id}:${msg.activeAlert.status}` : 'none';
+
+    if (msg.activeAlert && msg.activeAlert.id !== prevAlertId) {
+      state.dismissedModalAlertId = null;
+    }
+
+    renderSettings();
+    renderActuator();
+    renderHardwareStatus();
+    renderSimulatorStatus();
+    if (msg.latestTelemetry) renderTelemetry(msg.latestTelemetry, msg.packetCount);
+    renderAlertState(msg.latestTelemetry);
+
+    if (includeSamples && Array.isArray(msg.samples)) {
+      chart.setSamples(msg.samples);
+    }
+
+    if (nextAlertKey !== lastAlertKey) {
+      lastAlertKey = nextAlertKey;
+      refreshAlertsTable();
+    }
+  }
+
+  async function pollOnce() {
+    try {
+      const data = await api(`/api/poll?minutes=${chart.windowMinutes || 15}`);
+      el.wsLinkText.textContent = 'Connected (HTTP Poll)';
+      el.wsLinkText.className = 'text-ok';
+      applySnapshot(data, true);
+    } catch {
+      el.wsLinkText.textContent = 'Reconnecting...';
+      el.wsLinkText.className = 'text-err';
+    }
+  }
+
+  function startHttpPolling() {
+    if (pollTimer) return;
+    pollOnce();
+    refreshSerialPorts();
+    pollTimer = setInterval(pollOnce, 1000);
+  }
+
+  function stopHttpPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
   function connectWebSocket() {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws?role=ui`;
-    const ws = new WebSocket(wsUrl);
+    let opened = false;
+    let ws;
+
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      startHttpPolling();
+      return;
+    }
+
     state.ws = ws;
 
+    const fallbackTimer = setTimeout(() => {
+      if (!opened) {
+        startHttpPolling();
+      }
+    }, 1500);
+
     ws.onopen = () => {
+      opened = true;
+      wsFailures = 0;
+      clearTimeout(fallbackTimer);
+      stopHttpPolling();
       el.wsLinkText.textContent = 'Connected (Live)';
       el.wsLinkText.className = 'text-ok';
     };
 
     ws.onclose = () => {
+      clearTimeout(fallbackTimer);
+      if (!opened) {
+        wsFailures += 1;
+        startHttpPolling();
+        return;
+      }
       el.wsLinkText.textContent = 'Reconnecting...';
       el.wsLinkText.className = 'text-err';
       setTimeout(connectWebSocket, 2000);
@@ -524,19 +611,7 @@
       }
 
       if (msg.type === 'init') {
-        state.settings = msg.settings;
-        state.actuator = msg.actuator;
-        state.hardwareStatus = msg.hardwareStatus;
-        state.serialStatus = msg.serialStatus;
-        state.simulatorStatus = msg.simulatorStatus;
-        state.activeAlert = msg.activeAlert;
-
-        renderSettings();
-        renderActuator();
-        renderHardwareStatus();
-        renderSimulatorStatus();
-        if (msg.latestTelemetry) renderTelemetry(msg.latestTelemetry, msg.packetCount);
-        renderAlertState(msg.latestTelemetry);
+        applySnapshot(msg, false);
         loadChartHistory(state.settings.chartWindowMinutes || 15);
         refreshAlertsTable();
         refreshSerialPorts();
@@ -601,7 +676,14 @@
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: 'control', payload }));
     } else {
-      api('/api/control', 'POST', payload).catch((err) => showToast(err.message));
+      api('/api/control', 'POST', payload)
+        .then((res) => {
+          if (res.actuator) {
+            state.actuator = res.actuator;
+            renderActuator();
+          }
+        })
+        .catch((err) => showToast(err.message));
     }
   }
 

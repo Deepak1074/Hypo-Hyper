@@ -9,10 +9,39 @@ const ThermalSimulator = require('./src/simulator');
 const SerialBridge = require('./src/serialBridge');
 
 const PORT = Number(process.env.PORT) || 3000;
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME);
 
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+
+let initReadyPromise = null;
+async function ensureInitialized() {
+  if (settings) return;
+  if (!initReadyPromise) {
+    initReadyPromise = (async () => {
+      await db.initDb();
+      settings = db.getSettings();
+      pid.updateGains({ kp: settings.pidKp, ki: settings.pidKi, kd: settings.pidKd });
+      activeAlert = db.getActiveAlert();
+      simulator.start({ backgroundTimer: !IS_SERVERLESS });
+    })();
+  }
+  return initReadyPromise;
+}
+
+app.use(async (req, res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
@@ -329,7 +358,24 @@ function applyAcknowledgeAlert(alertId) {
 // --- REST API Routes ---
 
 app.get('/api/status', (req, res) => {
+  if (IS_SERVERLESS && simulator.enabled) {
+    simulator.tickIfDue(850);
+  }
   res.json(getFullState());
+});
+
+app.get('/api/poll', (req, res) => {
+  if (IS_SERVERLESS && simulator.enabled) {
+    simulator.tickIfDue(850);
+  }
+  const minutes = Math.max(1, Math.min(1440, Number(req.query.minutes) || settings.chartWindowMinutes || 15));
+  const sinceEpochMs = Date.now() - minutes * 60 * 1000;
+  const samples = db.getTelemetrySince(sinceEpochMs, 3600);
+  res.json({
+    ...getFullState(),
+    minutes,
+    samples
+  });
 });
 
 app.get('/api/telemetry', (req, res) => {
@@ -379,7 +425,7 @@ app.post('/api/simulator', (req, res) => {
   }
   if (typeof enabled === 'boolean') {
     if (enabled) {
-      simulator.start();
+      simulator.start({ backgroundTimer: !IS_SERVERLESS });
     } else {
       simulator.stop();
       if (hardwareStatus.boardType === 'SIMULATOR') {
@@ -598,23 +644,19 @@ serialBridge.on('error', (err) => {
 });
 
 // Watchdog for stale hardware packets (> 8 seconds without telemetry)
-setInterval(() => {
-  if (simulator.enabled || !hardwareStatus.connected || !hardwareStatus.lastPacketEpochMs) return;
-  const ageMs = Date.now() - hardwareStatus.lastPacketEpochMs;
-  if (ageMs > 8000 && hardwareClients.size === 0 && !serialBridge.connected) {
-    hardwareStatus.connected = false;
-    broadcastToUi({ type: 'status_updated', hardwareStatus });
-  }
-}, 2000);
+if (!IS_SERVERLESS) {
+  setInterval(() => {
+    if (simulator.enabled || !hardwareStatus.connected || !hardwareStatus.lastPacketEpochMs) return;
+    const ageMs = Date.now() - hardwareStatus.lastPacketEpochMs;
+    if (ageMs > 8000 && hardwareClients.size === 0 && !serialBridge.connected) {
+      hardwareStatus.connected = false;
+      broadcastToUi({ type: 'status_updated', hardwareStatus });
+    }
+  }, 2000);
+}
 
 async function bootstrap() {
-  await db.initDb();
-  settings = db.getSettings();
-  pid.updateGains({ kp: settings.pidKp, ki: settings.pidKi, kd: settings.pidKd });
-  activeAlert = db.getActiveAlert();
-
-  // Start built-in simulator by default so dashboard works immediately on localhost
-  simulator.start();
+  await ensureInitialized();
 
   server.listen(PORT, () => {
     console.log(`\n=============================================================`);
@@ -635,10 +677,14 @@ function shutdown() {
   setTimeout(() => process.exit(0), 1500);
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+if (require.main === module) {
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
-bootstrap().catch((err) => {
-  console.error('[Bootstrap Error]', err);
-  process.exit(1);
-});
+  bootstrap().catch((err) => {
+    console.error('[Bootstrap Error]', err);
+    process.exit(1);
+  });
+}
+
+module.exports = app;

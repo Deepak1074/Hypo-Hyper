@@ -1,11 +1,15 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const initSqlJs = require('sql.js');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS ? path.join(os.tmpdir(), 'thermocare-data') : path.join(__dirname, '..', 'data');
 const DB_PATH = path.join(DATA_DIR, 'telemetry.db');
+let canPersistToDisk = true;
 
 let db = null;
+let initPromise = null;
 let persistTimer = null;
 let dirty = false;
 
@@ -24,17 +28,28 @@ const DEFAULT_SETTINGS = {
  * and ensure schema + default settings exist.
  */
 async function initDb() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+  if (db) return;
+  if (initPromise) return initPromise;
 
-  const SQL = await initSqlJs();
-  if (fs.existsSync(DB_PATH)) {
-    const fileBuffer = fs.readFileSync(DB_PATH);
-    db = new SQL.Database(fileBuffer);
-  } else {
-    db = new SQL.Database();
-  }
+  initPromise = (async () => {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+    } catch {
+      canPersistToDisk = false;
+    }
+
+    const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+    const wasmBinary = fs.readFileSync(wasmPath);
+    const SQL = await initSqlJs({ wasmBinary });
+
+    if (canPersistToDisk && fs.existsSync(DB_PATH)) {
+      const fileBuffer = fs.readFileSync(DB_PATH);
+      db = new SQL.Database(fileBuffer);
+    } else {
+      db = new SQL.Database();
+    }
 
   db.run(`
     CREATE TABLE IF NOT EXISTS telemetry (
@@ -84,18 +99,21 @@ async function initDb() {
 
   persistImmediate();
 
-  // Periodic background flush every 5 seconds when dirty
-  if (!persistTimer) {
+  // Periodic background flush every 5 seconds when dirty (skip long-lived timer on serverless)
+  if (!IS_SERVERLESS && !persistTimer) {
     persistTimer = setInterval(() => {
       if (dirty) {
         persistImmediate();
       }
     }, 5000);
   }
+  })();
+
+  return initPromise;
 }
 
 function persistImmediate() {
-  if (!db) return;
+  if (!db || !canPersistToDisk) return;
   try {
     const data = db.export();
     const buffer = Buffer.from(data);
